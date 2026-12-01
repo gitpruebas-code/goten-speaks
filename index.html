@@ -1113,17 +1113,73 @@ const CLIPS = new Set(["00b3a19e", "00c7248e", "0210e60d", "07c21ef2", "08bc5a3a
 function clipKey(t) { t = String(t).trim().replace(/\s+/g, " "); let h = 0x811c9dc5; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, "0"); }
 const hasClip = t => CLIPS.has(clipKey(t));
 let curAudio = null;
-function playClip(t, rate) {
+function playClip(t, rate) { return playUrl((window.GS_CLIPS && window.GS_CLIPS[clipKey(t)]) || ("a/" + clipKey(t) + ".mp3?v=2"), rate); }
+/* natural Google voice (Gemini TTS, free tier): each phrase is fetched once and kept on the phone */
+let speakSeq = 0, gttsOffUntil = 0;
+const GTTS_MODELS = ["gemini-2.5-flash-preview-tts", "gemini-2.5-flash-tts", "gemini-2.5-pro-preview-tts"];
+let gttsModel = 0;
+const gttsVoice = () => (S.voice && S.voice.startsWith("g:")) ? S.voice.slice(2) : "Kore";
+const useGeminiVoice = () => HOST === "gemini" && !!geminiKey() && (S.voice === "auto" || (S.voice || "").startsWith("g:")) && Date.now() > gttsOffUntil;
+const gttsMem = new Map();
+const idb = (() => { let dbp = null; const open = () => dbp ||= new Promise((res, rej) => { try { const r = indexedDB.open("gs-tts", 1); r.onupgradeneeded = () => r.result.createObjectStore("a"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
+  return { get: async k => { try { const db = await open(); return await new Promise(res => { const q = db.transaction("a").objectStore("a").get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } },
+    set: async (k, v) => { try { const db = await open(); db.transaction("a", "readwrite").objectStore("a").put(v, k); } catch (e) {} } }; })();
+function pcmToWav(b64) {
+  const bin = atob(b64), n = bin.length, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 24000, true); v.setUint32(28, 48000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n, true);
+  const out = new Uint8Array(buf, 44); for (let i = 0; i < n; i++) out[i] = bin.charCodeAt(i);
+  return new Blob([buf], { type: "audio/wav" });
+}
+async function geminiVoiceUrl(text) {
+  const voice = gttsVoice(), k = voice + "|" + text.trim();
+  if (gttsMem.has(k)) return gttsMem.get(k);
+  let blob = await idb.get(k);
+  if (!blob) {
+    for (let i = gttsModel; i < GTTS_MODELS.length; i++) {
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000);
+      let r;
+      try {
+        r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GTTS_MODELS[i]}:generateContent`, { method: "POST", signal: ctl.signal,
+          headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey() },
+          body: JSON.stringify({ contents: [{ parts: [{ text: "Say this naturally and warmly, like a friendly native American English speaker talking to a friend: " + text }] }],
+            generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } }) });
+      } catch (e) { clearTimeout(to); return null; }
+      clearTimeout(to);
+      if (r.status === 404 || r.status === 400) { gttsModel = i + 1; continue; }
+      if (r.status === 429 || r.status === 403) { gttsOffUntil = Date.now() + 10 * 60000; return null; }
+      if (!r.ok) return null;
+      const j = await r.json().catch(() => null);
+      const part = j && j.candidates && j.candidates[0] && j.candidates[0].content && (j.candidates[0].content.parts || []).find(p => p.inlineData && p.inlineData.data);
+      if (!part) return null;
+      blob = pcmToWav(part.inlineData.data); idb.set(k, blob); break;
+    }
+    if (!blob) return null;
+  }
+  const url = URL.createObjectURL(blob); gttsMem.set(k, url); return url;
+}
+/* one shared audio element, unlocked by the first tap, so iPhone lets it play later (after the voice downloads) */
+const AUD = new Audio(); AUD.preload = "auto";
+const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+document.addEventListener("pointerdown", function unlockAud() { document.removeEventListener("pointerdown", unlockAud, true); try { if (!AUD.src) { AUD.src = SILENT; AUD.play().catch(() => {}); } } catch (e) {} }, true);
+function playUrl(src, rate) {
   return new Promise(res => {
-    try { curAudio && curAudio.pause(); } catch (e) {}
-    const a = new Audio((window.GS_CLIPS && window.GS_CLIPS[clipKey(t)]) || ("a/" + clipKey(t) + ".mp3?v=2")); curAudio = a;
-    a.playbackRate = rate || 1; a.preservesPitch = true;
-    a.onended = a.onerror = a.onpause = () => res();
-    a.play().catch(() => res());
+    const a = AUD; curAudio = a;
+    try { a.pause(); } catch (e) {}
+    a.onended = a.onerror = a.onpause = null;
+    a.src = src; a.playbackRate = rate || 1; a.preservesPitch = true;
+    a.onended = a.onerror = a.onpause = () => res(true);
+    a.play().catch(() => res(false));
   });
 }
 async function speak(text, { rate } = {}) {
-  const r = rate ?? S.rate;
+  const r = rate ?? S.rate, my = ++speakSeq;
+  if (!(S.voice === "auto" && hasClip(text)) && useGeminiVoice()) {
+    const url = await geminiVoiceUrl(String(text));
+    if (my !== speakSeq) return;
+    if (url) { try { speechSynthesis.cancel(); } catch (e) {} if (await playUrl(url, r)) return; if (my !== speakSeq) return; }
+  }
   if (S.voice === "auto" && hasClip(text)) { try { cap.tts && cap.tts.stop(); } catch (e) {} try { speechSynthesis.cancel(); } catch (e) {} return playClip(text, r); }
   if (useClaudeVoice()) {
     try { await cap.tts.speak(text, { language: "en", rate: r }); return; }
@@ -1136,7 +1192,8 @@ async function speak(text, { rate } = {}) {
     } catch (e) { toast(L("No se pudo reproducir el audio", "Couldn't play audio")); }
   } else toast(L("Tu navegador no puede leer en voz alta", "Your browser can't read aloud"));
 }
-function stopSpeaking() { try { curAudio && curAudio.pause(); } catch (e) {} try { cap.tts && cap.tts.stop(); } catch (e) {} try { speechSynthesis.cancel(); } catch (e) {} }
+function stopSpeaking() { speakSeq++; stopSpeaking2(); }
+function stopSpeaking2() { try { curAudio && curAudio.pause(); } catch (e) {} try { cap.tts && cap.tts.stop(); } catch (e) {} try { speechSynthesis.cancel(); } catch (e) {} }
 
 /* speech in */
 const dictSink = {};
@@ -3039,6 +3096,7 @@ VIEWS.ajustes = v => {
         <label class="f">${L("Voz","Voice")}
           <select id="voice">
             <option value="auto">${L("Voz nativa grabada (recomendada)","Recorded native voice (recommended)")}</option>
+            ${HOST === "gemini" ? [["Kore", L("Google: mujer, clara","Google: woman, clear")], ["Aoede", L("Google: mujer, suave","Google: woman, soft")], ["Puck", L("Google: hombre, alegre","Google: man, upbeat")], ["Charon", L("Google: hombre, tranquilo","Google: man, calm")]].map(([n, l]) => `<option value="g:${n}">${l}</option>`).join("") : ""}
             ${cap.tts ? `<option value="claude">${L("Voz de Claude","Claude voice")}</option>` : ""}
             ${englishVoices().map(v => `<option value="b:${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join("")}
           </select></label>
