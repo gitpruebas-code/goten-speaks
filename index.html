@@ -902,7 +902,7 @@ const use = name => (window.claude && typeof window.claude.use === "function") ?
 
 const GKEY = "gs-gemini-key";
 const geminiKey = () => { try { return (localStorage.getItem(GKEY) || "").trim(); } catch (e) { return ""; } };
-const GMODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-flash-latest"];
+const GMODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-flash-lite-latest", "gemini-2.0-flash"];
 let gModel = 0;
 async function geminiAsk(prompt, opts = {}) {
   const key = geminiKey(); if (!key) throw { code: "no_key" };
@@ -911,8 +911,9 @@ async function geminiAsk(prompt, opts = {}) {
   for (let n = 0; n < GMODELS.length * 2; n++) {
     const i = (gModel + n) % GMODELS.length, m = GMODELS[i];
     if (n === GMODELS.length) await new Promise(r => setTimeout(r, 1500));
-    const cfg = { temperature: 0.7, maxOutputTokens: 2048 };
+    const cfg = { temperature: 0.7, maxOutputTokens: 8192 };
     if (m.startsWith("gemini-2.5")) cfg.thinkingConfig = { thinkingBudget: 0 };
+    if (/ONLY JSON|ONLY the JSON|Reply with only \{/i.test(text)) cfg.responseMimeType = "application/json";
     let r;
     try {
       r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
@@ -928,7 +929,7 @@ async function geminiAsk(prompt, opts = {}) {
     if (r.status === 401 || r.status === 403) throw { code: "bad_key" };
     if (!r.ok) throw { code: "upstream_error", message: "HTTP " + r.status + " " + String(j && j.error && j.error.message || "").slice(0, 120) };
     const out = ((j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || "").join("");
-    if (!out) throw { code: "upstream_error", message: "empty answer" };
+    if (!out) { busy = busy || "empty"; continue; }
     if (opts.onText) { try { opts.onText({ text: out, delta: out }); } catch (e) {} }
     gModel = i;
     return { text: out };
@@ -1054,7 +1055,7 @@ function aiError(e) {
   if (c === "session_expired") return T("Tu sesión de Claude caducó. Vuelve a iniciar sesión y abre la app otra vez.", "Your Claude session expired. Sign in again and reopen the app.");
   if (c === "sampling_disabled" || c === "capability_disabled" || c === "unavailable") return T("La IA de Claude no está disponible en esta vista. Prueba abriendo la app en el navegador (claude.ai) en vez de la app del celular.", "Claude's AI isn't available in this view. Try opening the app in the browser (claude.ai) instead of the phone app.");
   const d = e && ((e.code ? e.code + (e.message ? ": " + e.message : "") : "") || (e.name ? e.name + ": " + e.message : "") || (typeof e === "string" ? e : ""));
-  return (HOST === "gemini" ? T("La IA no respondió. Inténtalo de nuevo.", "The AI didn't answer. Try again.") : T("Claude no respondió. Inténtalo de nuevo.", "Claude didn't answer. Try again.")) + ` (${d ? String(d).slice(0, 90) : "?"} · v25)`;
+  return (HOST === "gemini" ? T("La IA no respondió. Inténtalo de nuevo.", "The AI didn't answer. Try again.") : T("Claude no respondió. Inténtalo de nuevo.", "Claude didn't answer. Try again.")) + ` (${d ? String(d).slice(0, 90) : "?"} · v27)`;
 }
 async function askStream(prompt, onPartial, signal) {
   const s = cap.sample; if (!s) throw { code: "unavailable" };
@@ -1066,7 +1067,7 @@ async function askStream(prompt, onPartial, signal) {
     const r = await s(prompt); return String((r && (r.text ?? r)) || "");
   }
 }
-const lineField = (t, k) => { const m = String(t).match(new RegExp("^\\s*" + k + "\\s*:\\s*(.*)$", "mi")); return m ? m[1].trim() : ""; };
+const lineField = (t, k) => { const m = String(t).replace(/```[a-z]*/gi, "").match(new RegExp("^[\\s>*_#\\-•]*" + k + "[\\s*_]*:[\\s*_]*(.*)$", "mi")); return m ? m[1].replace(/^[*_\s]+|[*_\s]+$/g, "").trim() : ""; };
 function parseLooseJSON(t) {
   t = String(t || "").trim();
   try { return JSON.parse(t); } catch (e) {}
@@ -1139,7 +1140,7 @@ async function geminiVoiceUrl(text) {
   let blob = await idb.get(k);
   if (!blob) {
     for (let i = gttsModel; i < GTTS_MODELS.length; i++) {
-      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 7000);
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 5000);
       let r;
       try {
         r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GTTS_MODELS[i]}:generateContent`, { method: "POST", signal: ctl.signal,
@@ -1163,7 +1164,7 @@ async function geminiVoiceUrl(text) {
 /* one shared audio element, unlocked by the first tap, so iPhone lets it play later (after the voice downloads) */
 const AUD = new Audio(); AUD.preload = "auto";
 const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
-document.addEventListener("pointerdown", function unlockAud() { document.removeEventListener("pointerdown", unlockAud, true); try { if (!AUD.src) { AUD.src = SILENT; AUD.play().catch(() => {}); } } catch (e) {} }, true);
+document.addEventListener("pointerdown", function unlockAud() { document.removeEventListener("pointerdown", unlockAud, true); try { if (!AUD.src) { AUD.src = SILENT; AUD.play().catch(() => {}); } } catch (e) {} try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {} }, true);
 function playUrl(src, rate) {
   return new Promise(res => {
     const a = AUD; curAudio = a;
@@ -1171,7 +1172,7 @@ function playUrl(src, rate) {
     a.onended = a.onerror = a.onpause = null;
     a.src = src; a.playbackRate = rate || 1; a.preservesPitch = true;
     a.onended = a.onerror = a.onpause = () => res(true);
-    a.play().catch(e => { diagLog("audio", e); res(false); });
+    a.play().catch(e => { if (e && e.name === "AbortError") return res(true); diagLog("audio", e); res(false); });
   });
 }
 async function speak(text, { rate } = {}) {
