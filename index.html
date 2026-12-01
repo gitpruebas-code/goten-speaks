@@ -1022,7 +1022,7 @@ const DIAG = { ref: null, errors: (() => { try { return JSON.parse(localStorage.
 function diagEnv() {
   const raw = cap.rawSample;
   let voices = 0; try { voices = speechSynthesis.getVoices().length; } catch (e) {}
-  return { v: 24, at: new Date().toISOString(), ua: navigator.userAgent.slice(0, 200), w: innerWidth, h: innerHeight,
+  return { v: 28, at: new Date().toISOString(), ua: navigator.userAgent.slice(0, 200), w: innerWidth, h: innerHeight,
     sample: raw == null ? "null" : typeof raw, sampleKeys: raw ? Object.keys(raw).concat(typeof raw === "function" ? Object.getOwnPropertyNames(raw) : []).slice(0, 20).join(",") : "",
     legacyComplete: !!(window.claude && typeof window.claude.complete === "function"), tts: !!cap.tts, dict: cap.dict ? (cap.dict.web ? "web" : "claude") : "none",
     speechSynthesis: "speechSynthesis" in window, voices, SR: !!(window.SpeechRecognition || window.webkitSpeechRecognition), route: route() };
@@ -1055,7 +1055,7 @@ function aiError(e) {
   if (c === "session_expired") return T("Tu sesión de Claude caducó. Vuelve a iniciar sesión y abre la app otra vez.", "Your Claude session expired. Sign in again and reopen the app.");
   if (c === "sampling_disabled" || c === "capability_disabled" || c === "unavailable") return T("La IA de Claude no está disponible en esta vista. Prueba abriendo la app en el navegador (claude.ai) en vez de la app del celular.", "Claude's AI isn't available in this view. Try opening the app in the browser (claude.ai) instead of the phone app.");
   const d = e && ((e.code ? e.code + (e.message ? ": " + e.message : "") : "") || (e.name ? e.name + ": " + e.message : "") || (typeof e === "string" ? e : ""));
-  return (HOST === "gemini" ? T("La IA no respondió. Inténtalo de nuevo.", "The AI didn't answer. Try again.") : T("Claude no respondió. Inténtalo de nuevo.", "Claude didn't answer. Try again.")) + ` (${d ? String(d).slice(0, 90) : "?"} · v27)`;
+  return (HOST === "gemini" ? T("La IA no respondió. Inténtalo de nuevo.", "The AI didn't answer. Try again.") : T("Claude no respondió. Inténtalo de nuevo.", "Claude didn't answer. Try again.")) + ` (${d ? String(d).slice(0, 90) : "?"} · v28)`;
 }
 async function askStream(prompt, onPartial, signal) {
   const s = cap.sample; if (!s) throw { code: "unavailable" };
@@ -1226,11 +1226,17 @@ function webSpeechDict() {
     active: () => on,
     start: (o = {}) => new Promise((res, rej) => {
       try {
-        rec = new SR(); rec.lang = o.language || "en-US"; rec.interimResults = true; rec.continuous = !IS_IOS; let pend = "";
+        rec = new SR(); rec.lang = o.language || "en-US"; rec.interimResults = true; rec.continuous = !IS_IOS; let pend = ""; let heardAny = false;
         rec.onstart = () => { on = true; h.s && h.s({ state: "listening" }); res(); };
-        rec.onresult = e => { let interim = ""; for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) h.f && h.f({ text: r[0].transcript }); else interim += r[0].transcript; } pend = interim; if (e.results[e.results.length - 1].isFinal) pend = ""; h.p && h.p({ text: interim }); };
-        rec.onerror = e => { diagLog("mic", { code: "mic_" + e.error }); if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "audio-capture") { const was = on; on = false; if (!was) rej({ code: "web_blocked" }); webDictBroken(); } };
-        rec.onend = () => { if (pend) { h.f && h.f({ text: pend }); pend = ""; } on = false; h.s && h.s({ state: "idle", reason: "stopped" }); };
+        rec.onresult = e => { heardAny = true; let interim = ""; for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) h.f && h.f({ text: r[0].transcript }); else interim += r[0].transcript; } pend = interim; if (e.results[e.results.length - 1].isFinal) pend = ""; h.p && h.p({ text: interim }); };
+        rec.onerror = e => { diagLog("mic", { code: "mic_" + e.error }); heardAny = true;
+          if (e.error === "no-speech") toast(L("No te escuché. Habla más cerca y revisa que el micrófono correcto esté activado.", "I didn't hear you. Speak closer and check the right mic is on."));
+          else if (e.error === "network") toast(L("El micrófono necesita internet para escribir lo que dices. Revisa tu conexión.", "The mic needs internet to write what you say."));
+          else if (e.error === "language-not-supported" || e.error === "bad-grammar") toast(L("Este navegador no reconoce inglés por voz. Prueba con Chrome o Safari.", "This browser can't recognise English speech."));
+          else if (e.error === "audio-capture" && !IS_IOS) toast(L("No encuentro un micrófono. Conéctalo o revisa la configuración de sonido.", "No microphone found."));
+          else if ((e.error === "not-allowed" || e.error === "service-not-allowed") && !IS_IOS) toast(L("Bloqueaste el micrófono. Toca el candado junto a la dirección y permite el micrófono.", "The mic is blocked. Allow it from the lock icon next to the address."));
+          if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "audio-capture") { const was = on; on = false; if (!was) rej({ code: "web_blocked" }); webDictBroken(); } };
+        rec.onend = () => { if (pend) { h.f && h.f({ text: pend }); pend = ""; } if (!heardAny) { diagLog("mic", { code: "mic_nothing_heard" }); toast(L("No escuché nada. Revisa el micrófono y vuelve a intentar.", "I heard nothing. Check the mic and try again.")); } on = false; h.s && h.s({ state: "idle", reason: "stopped" }); };
         rec.start();
       } catch (e) { rej({ code: "web_blocked" }); webDictBroken(); }
     }),
@@ -1238,9 +1244,9 @@ function webSpeechDict() {
   };
 }
 function webDictBroken() {
-  if (!cap.dict || !cap.dict.web) return;
+  if (!IS_IOS || !cap.dict || !cap.dict.web) return;
   cap.dict = null;
-  toast(L("Este celular no deja usar el micrófono aquí. Toca el cuadro de texto y usa el 🎤 de tu teclado.", "This phone blocks the mic here. Tap the text box and use your keyboard's 🎤."));
+  if (IS_IOS) toast(L("Este celular no deja usar el micrófono aquí. Toca el cuadro de texto y usa el 🎤 de tu teclado.", "This phone blocks the mic here. Tap the text box and use your keyboard's 🎤."));
   setTimeout(rerender, 2500);
 }
 
