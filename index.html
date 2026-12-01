@@ -903,13 +903,15 @@ const use = name => (window.claude && typeof window.claude.use === "function") ?
 
 const GKEY = "gs-gemini-key";
 const geminiKey = () => { try { return (localStorage.getItem(GKEY) || "").trim(); } catch (e) { return ""; } };
-const GMODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"];
+const GMODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-flash-latest"];
 let gModel = 0;
 async function geminiAsk(prompt, opts = {}) {
   const key = geminiKey(); if (!key) throw { code: "no_key" };
   const text = typeof prompt === "string" ? prompt : prompt.map(m => m.content).join("\n\n");
-  for (let i = gModel; i < GMODELS.length; i++) {
-    const m = GMODELS[i];
+  let busy = null;
+  for (let n = 0; n < GMODELS.length * 2; n++) {
+    const i = (gModel + n) % GMODELS.length, m = GMODELS[i];
+    if (n === GMODELS.length) await new Promise(r => setTimeout(r, 1500));
     const cfg = { temperature: 0.7, maxOutputTokens: 2048 };
     if (m.startsWith("gemini-2.5")) cfg.thinkingConfig = { thinkingBudget: 0 };
     let r;
@@ -921,17 +923,18 @@ async function geminiAsk(prompt, opts = {}) {
       });
     } catch (e) { if (opts.signal && opts.signal.aborted) throw { code: "cancelled" }; throw { code: "offline", message: String(e && e.message || e) }; }
     let j = null; try { j = await r.json(); } catch (e) {}
-    if (r.status === 404) { gModel = i + 1; continue; }
-    if (r.status === 429) throw { code: "rate_limited" };
+    if (r.status === 404) { if (i === gModel) gModel = (i + 1) % GMODELS.length; continue; }
+    if (r.status === 429 || r.status >= 500) { busy = r.status; continue; }
     if (r.status === 400 && /api key/i.test(JSON.stringify(j || ""))) throw { code: "bad_key" };
     if (r.status === 401 || r.status === 403) throw { code: "bad_key" };
     if (!r.ok) throw { code: "upstream_error", message: "HTTP " + r.status + " " + String(j && j.error && j.error.message || "").slice(0, 120) };
     const out = ((j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || "").join("");
     if (!out) throw { code: "upstream_error", message: "empty answer" };
     if (opts.onText) { try { opts.onText({ text: out, delta: out }); } catch (e) {} }
+    gModel = i;
     return { text: out };
   }
-  throw { code: "upstream_error", message: "no Gemini model available" };
+  throw busy === 429 ? { code: "rate_limited" } : { code: "busy" };
 }
 /* One safe way to ask Claude, whatever shape this viewer (web, iPhone app, desktop) gives the sample capability.
    Always resolves {text}; never lets a TypeError from a missing method reach the page. */
@@ -1042,6 +1045,7 @@ function aiError(e) {
   const c = e && e.code;
   if (c === "no_key") return T("Falta conectar la IA gratis de Gemini. Ve a Perfil › Conectar Gemini.", "Connect the free Gemini AI first: Profile › Connect Gemini.");
   if (c === "bad_key") return T("Tu clave de Gemini no funciona. Revísala en Perfil › Conectar Gemini.", "Your Gemini key doesn't work. Check it in Profile › Connect Gemini.");
+  if (c === "busy") return T("Google está saturado ahora mismo. Espera unos segundos y vuelve a intentar.", "Google is overloaded right now. Wait a few seconds and try again.");
   if (c === "offline") return T("Sin conexión a internet. Revisa tu conexión y vuelve a intentar.", "No internet connection. Check it and try again.");
   if (c === "not_granted") return T("No diste permiso para usar Claude. Puedes activarlo en el menú de permisos de la página.", "Claude access was not allowed. You can enable it in the page's permissions menu.");
   if (c === "rate_limited") return T("Demasiadas preguntas seguidas. Espera un minuto y vuelve a intentar.", "Too many requests in a row. Wait a minute and try again.");
@@ -1049,7 +1053,7 @@ function aiError(e) {
   if (c === "session_expired") return T("Tu sesión de Claude caducó. Vuelve a iniciar sesión y abre la app otra vez.", "Your Claude session expired. Sign in again and reopen the app.");
   if (c === "sampling_disabled" || c === "capability_disabled" || c === "unavailable") return T("La IA de Claude no está disponible en esta vista. Prueba abriendo la app en el navegador (claude.ai) en vez de la app del celular.", "Claude's AI isn't available in this view. Try opening the app in the browser (claude.ai) instead of the phone app.");
   const d = e && ((e.code ? e.code + (e.message ? ": " + e.message : "") : "") || (e.name ? e.name + ": " + e.message : "") || (typeof e === "string" ? e : ""));
-  return T("Claude no respondió. Inténtalo de nuevo.", "Claude didn't answer. Try again.") + ` (${d ? String(d).slice(0, 90) : "?"} · v24)`;
+  return (HOST === "gemini" ? T("La IA no respondió. Inténtalo de nuevo.", "The AI didn't answer. Try again.") : T("Claude no respondió. Inténtalo de nuevo.", "Claude didn't answer. Try again.")) + ` (${d ? String(d).slice(0, 90) : "?"} · v25)`;
 }
 async function askStream(prompt, onPartial, signal) {
   const s = cap.sample; if (!s) throw { code: "unavailable" };
