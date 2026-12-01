@@ -3123,6 +3123,8 @@ VIEWS.ajustes = v => {
         <textarea id="expt" rows="3" readonly hidden></textarea><p class="small" id="expmsg"></p>` : ""}
         <button class="btn" id="bugs" style="align-self:flex-start">🐞 ${L("Copiar errores para Claude","Copy errors for Claude")}</button>
         <textarea id="bugst" rows="3" readonly hidden></textarea>
+        <button class="btn" id="mictest" style="align-self:flex-start">🎤 ${L("Probar el micrófono","Test the microphone")}</button>
+        <pre id="micout" class="small" hidden style="white-space:pre-wrap;background:var(--surface-2);border-radius:12px;padding:10px;margin:0;user-select:text;-webkit-user-select:text"></pre>
         <button class="btn" id="diag" style="align-self:flex-start">🔧 ${L("Probar la IA (diagnóstico)","Test the AI (diagnostics)")}</button>
         <pre class="small" id="diagout" hidden style="white-space:pre-wrap;background:var(--surface-2);border-radius:12px;padding:10px;margin:0"></pre>
         <button class="btn" id="reset" style="align-self:flex-start;color:var(--bad)">${L("Borrar todo el progreso","Erase all progress")}</button>
@@ -3171,13 +3173,30 @@ VIEWS.ajustes = v => {
     if (!ok) { ta.focus(); ta.select(); toast(L("Toca el cuadro › Seleccionar todo › Copiar","Tap the box › Select all › Copy")); }
   };
   $("#test", v).onclick = () => speak("Hi Goten! This is how I sound. Let's practice together.");
+  $("#mictest", v).onclick = () => {
+    const out = $("#micout", v), btn = $("#mictest", v); out.hidden = false;
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const t0 = Date.now(), log = [L("PRUEBA DE MICRÓFONO","MIC TEST") + " · v28 · " + (IS_IOS ? "iPhone" : navigator.userAgent.match(/(Chrome|Firefox|Edg|Safari)\/\d+/)?.[0] || "?")];
+    const add = m => { log.push(((Date.now() - t0) / 1000).toFixed(1) + "s " + m); out.textContent = log.join("\n"); };
+    if (!SR) { add(L("Este navegador no tiene reconocimiento de voz. Usa Chrome o Safari.","No speech recognition in this browser.")); return; }
+    stopSpeaking(); try { cap.dict && cap.dict.stop(); } catch (e) {}
+    let rec; try { rec = new SR(); } catch (e) { add("ERROR new: " + e.message); return; }
+    rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false;
+    ["start","audiostart","soundstart","speechstart","speechend","soundend","audioend","nomatch"].forEach(ev => rec.addEventListener(ev, () => add(ev)));
+    rec.onresult = e => { const r = e.results[e.results.length - 1]; add((r.isFinal ? "FINAL: " : "parcial: ") + r[0].transcript); };
+    rec.onerror = e => { add("ERROR: " + e.error + (e.message ? " · " + e.message : "")); diagLog("mic", { code: "mictest_" + e.error }); };
+    rec.onend = () => { add("end"); btn.disabled = false; add(log.some(l => l.includes("FINAL:") || l.includes("parcial:")) ? "✓ " + L("¡El micrófono funciona!","The mic works!") : "✗ " + L("No llegó ningún texto. Copia esto y mándaselo a Claude.","No text arrived. Copy this and send it to Claude.")); };
+    btn.disabled = true; add(L("Di en inglés: «Hello, my name is Goten»","Say: Hello, my name is Goten"));
+    try { rec.start(); } catch (e) { add("ERROR start: " + e.message); btn.disabled = false; }
+    setTimeout(() => { try { rec.stop(); } catch (e) {} }, 8000);
+  };
   $("#diag", v).onclick = async () => {
     const out = $("#diagout", v); out.hidden = false;
-    const lines = ["Goten Speaks v20", "UA: " + navigator.userAgent.slice(0, 90)];
+    const lines = ["Goten Speaks v28 · " + HOST, "UA: " + navigator.userAgent.slice(0, 90)];
     const show = () => { out.textContent = lines.join("\n"); };
     const raw = cap.rawSample, s = cap.sample;
     let keys = ""; try { keys = raw ? Object.getOwnPropertyNames(raw).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(raw) || {})).join(",").slice(0, 160) : ""; } catch (e) {}
-    lines.push("sample: " + (raw ? typeof raw : "null") + " · keys: " + keys + " · legacy complete: " + typeof (window.claude && window.claude.complete));
+    if (HOST !== "gemini") lines.push("sample: " + (raw ? typeof raw : "null") + " · keys: " + keys + " · legacy complete: " + typeof (window.claude && window.claude.complete));
     lines.push("tts: " + (cap.tts ? "sí" : "no") + " · mic: " + (cap.dict ? (cap.dict.web ? "navegador" : "claude") : "no"));
     show();
     if (!s) return;
